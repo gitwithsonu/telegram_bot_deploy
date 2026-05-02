@@ -1,0 +1,239 @@
+# =============================================================================
+# Job Bot — behavior config
+# -----------------------------------------------------------------------------
+# Secrets live in .env. This file controls behavior: sources, scoring,
+# scheduling, prompt templates, poster theming. Edit freely; no code changes
+# needed for any value here.
+# =============================================================================
+
+app:
+  # SQLite DB path (created on first run).
+  db_path: "data/jobs.db"
+
+  # Drop jobs older than this many days from "today's top" queries.
+  freshness_window_days: 5
+
+
+# -----------------------------------------------------------------------------
+# LLM provider — used for both job extraction and agent reasoning.
+# Currently configured for OpenAI. Set OPENAI_API_KEY in .env.
+#
+# To swap to Anthropic later: provider: anthropic
+#   extractor_model: claude-haiku-4-5-20251001
+#   agent_model:     claude-sonnet-4-6
+#   (and set ANTHROPIC_API_KEY in .env)
+# -----------------------------------------------------------------------------
+llm:
+  provider: openai
+  extractor_model: gpt-4o-mini       # cheap, fast, supports structured output
+  agent_model: gpt-4o                # smarter, used by the LangGraph chat agent
+  temperature: 0.2
+  max_tokens: 2048
+
+
+# -----------------------------------------------------------------------------
+# Job sources (Adapter pattern).
+# Each entry becomes a JobSource instance via the factory.
+# Add a new source by adding an entry; existing code untouched.
+#   type: telegram_channel        (today)
+#   type: linkedin_api            (future stub)
+#   type: naukri_api              (future stub)
+# -----------------------------------------------------------------------------
+sources:
+  - type: telegram_channel
+    name: indian-channels
+    enabled: true
+    fetch_limit_per_channel: 5     # last N messages per channel per fetch
+    channels:
+      - OceanOfJobs
+      - jobsinternshipswale
+      - internfreak
+      - gocareers
+      - dot_aware
+      - goyalarsh
+      - jobs_and_internships_updates
+      - TechUprise_Updates
+      - vishalkumar_linkedin
+      - TorchBearerr
+      - placementdrive_pld
+      - akankshaBuchkeFreshersJobs
+      - akankshaBuchkeStudentsCommunity
+      - dot_aware
+      - arunchauhanofficial
+      - getjobss
+
+
+# -----------------------------------------------------------------------------
+# Ingestor schedule (APScheduler in-process).
+# Lower interval = fresher data but higher Telegram flood-wait risk.
+# Recommend: 30-90 min for Telethon user-account fetching.
+# -----------------------------------------------------------------------------
+ingestor:
+  interval_minutes: 60
+  jitter_seconds: 120              # randomize start so the pattern isn't periodic
+
+
+# -----------------------------------------------------------------------------
+# Scoring (Strategy pattern, weighted composite).
+# Audience: LinkedIn followers, mostly freshers (0-3 yr). "Best" =
+# famous-company name recognition + recent + YoE-fit + (bonus) CTC mentioned.
+# Tweak weights freely; they don't need to sum exactly to 1.
+# -----------------------------------------------------------------------------
+scoring:
+  weights:
+    company_prestige: 0.45
+    recency: 0.25
+    yoe_fit: 0.20
+    ctc_bonus: 0.10
+
+  # Diversification — when picking top-N, spread across company tiers so
+  # MAANG doesn't dominate. Round-robin: 1 from MAANG, 1 from top-product,
+  # 1 from Indian-services-giant, 1 from well-known, 1 from "other", repeat.
+  # Set to false to fall back to pure score-DESC (top will be all MAANG).
+  diversify: true
+
+  # Hard filter — drop any job whose minimum-required YoE > this value.
+  # Jobs with unspecified YoE always pass.
+  max_yoe: 3
+
+  # Recency: linear decay from 1.0 (today) to 0 over this many days.
+  recency_decay_days: 5
+
+  # Company prestige tier scores (0-100). Match is case-insensitive substring
+  # against extracted company_name. Unmatched companies use `default`.
+  company_tiers:
+    tier_maang: 100
+    tier_top_product: 80
+    tier_indian_service_giants: 70
+    tier_well_known: 50
+    default: 20
+
+  # Edit these lists as you discover what scores poorly. Add/remove freely.
+  company_tier_lists:
+    tier_maang:
+      - Meta
+      - Apple
+      - Amazon
+      - Netflix
+      - Google
+      - Microsoft
+
+    tier_top_product:
+      - Adobe
+      - Salesforce
+      - Atlassian
+      - Stripe
+      - Uber
+      - Flipkart
+      - Swiggy
+      - Zomato
+      - Razorpay
+      - Cred
+      - PhonePe
+      - Paytm
+      - Zerodha
+      - Nvidia
+      - Oracle
+      - SAP
+      - VMware
+      - LinkedIn
+      - Goldman Sachs
+      - JPMorgan
+      - Morgan Stanley
+
+    tier_indian_service_giants:
+      - TCS
+      - Infosys
+      - Wipro
+      - HCL
+      - Tech Mahindra
+      - Cognizant
+      - Capgemini
+      - Accenture
+      - Deloitte
+      - EY
+      - KPMG
+      - PwC
+      - IBM
+
+    tier_well_known:
+      - Zoho
+      - Freshworks
+      - Postman
+      - InMobi
+      - MakeMyTrip
+      - BookMyShow
+      - Ola
+      - Dream11
+      - Byju's
+      - Unacademy
+      - Vedantu
+      - GeeksforGeeks
+      - Hashedin
+      - Thoughtworks
+
+
+# -----------------------------------------------------------------------------
+# LinkedIn post text format (Jinja2 template).
+# This is the "branded" structure followers will recognize. Keep header/footer
+# stable over time; tweak emojis/hashtags as you wish.
+# Variables: company_name, job_title, yoe, ctc, location, job_link, today_date
+# Filters:
+#   | unibold  → converts ASCII to Unicode sans-serif bold characters that
+#                stay BOLD when pasted into LinkedIn (no markdown needed).
+# -----------------------------------------------------------------------------
+post_format:
+  template: |
+    🚀 {{ company_name | unibold }} is Hiring!
+
+    📌 Role: {{ job_title }}
+    💼 Experience: {{ yoe }}
+    💰 CTC: {{ ctc }}
+    📍 Location: {{ location }}
+
+    🔗 Apply: {{ job_link }}
+
+    #hiring #freshers #jobs #placements
+
+
+# -----------------------------------------------------------------------------
+# Poster generation.
+# Each poster theme is a `PosterTheme` Strategy registered by name. The bot
+# UI exposes 3 buttons mapped to specific themes (white_dayx, classic,
+# white_clean). The free-chat agent uses the rotator over enabled themes.
+# -----------------------------------------------------------------------------
+poster:
+  rotation: random                 # random | round_robin (used by free-chat agent)
+  output_dir: "data/posters"
+
+  # Day-counter for the "Day X of Hidden Jobs" series tag on white_dayx theme.
+  # Day 1 = `start_date`. Computed daily as (today - start_date) + 1.
+  day_counter:
+    start_date: "2026-04-28"
+    label: "Day {n} of Hidden Jobs"
+
+  themes:
+    - name: white_dayx             # white bg + day counter + "[CompanyName] is Hiring"
+      enabled: true
+    - name: classic                # template-based, full hiring details
+      template: "assets/templates/hiring_template.png"
+      enabled: true
+    - name: white_clean            # like white_dayx but no day counter
+      enabled: true
+    # Old gradient themes kept available — re-enable if you want the variety:
+    - name: gradient_a
+      enabled: false
+    - name: gradient_b
+      enabled: false
+
+  palette:
+    - "#1990ce"
+    - "#e63946"
+    - "#06d6a0"
+    - "#ffb703"
+    - "#9b5de5"
+    - "#f72585"
+
+  fonts:
+    primary: "assets/fonts/AkayaKanadaka-Regular.ttf"
+    secondary: "assets/fonts/Delius-Regular.ttf"
